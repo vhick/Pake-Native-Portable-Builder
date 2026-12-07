@@ -1,3 +1,7 @@
+## r11 dependency-only update
+
+Portable storage and runtime behavior are unchanged from r10. Optional frontend API discovery is now manifest-aware. Windows runtime acceptance remains required.
+
 ## r10 alignment update
 
 The dependency selector now reads Pake's actual locked Tauri version, dynamically

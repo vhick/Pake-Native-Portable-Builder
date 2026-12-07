@@ -89,6 +89,85 @@ class DynamicAlignmentTests(unittest.TestCase):
             self.assertEqual(data['@tauri-apps/cli'],'2.13.4')
             up.verify_javascript(root)
 
+    def test_v322_removed_api_prepare_verify_and_export(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root,tauri='2.12.7',cli='2.12.6')
+            path=root/'package.json'
+            pkg=json.loads(path.read_text())
+            pkg['version']='3.22.0'
+            del pkg['dependencies']['@tauri-apps/api']
+            pkg['dependencies']['@tauri-apps/cli']='^2.12.6'
+            path.write_text(json.dumps(pkg))
+            shutil.rmtree(root/'node_modules/@tauri-apps/api')
+            with mock.patch.object(up,'latest_matching',side_effect=AssertionError('unnecessary npm lookup')):
+                up.prepare_javascript(root)
+                actual=up.verify_javascript(root)
+            self.assertEqual(actual,{'@tauri-apps/cli':'2.12.6'})
+            self.assertNotIn('@tauri-apps/api',json.loads(path.read_text())['dependencies'])
+            with mock.patch.object(up,'verify_rust',return_value={'tauri':'2.12.7'}):
+                up.export_versions(root,root/'report.json')
+            report=json.loads((root/'report.json').read_text())
+            self.assertEqual(report['javascript'],actual)
+            self.assertEqual(report['optional_api_status'],'not-declared-not-installed')
+
+    def test_moved_packages_in_dev_dependencies(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root,api='2.12.1')
+            path=root/'package.json'; pkg=json.loads(path.read_text())
+            pkg['devDependencies']={name:pkg['dependencies'].pop(name) for name in ('@tauri-apps/api','@tauri-apps/cli')}
+            path.write_text(json.dumps(pkg))
+            with mock.patch.object(up,'latest_matching',side_effect=AssertionError('unnecessary lookup')):
+                up.prepare_javascript(root)
+            self.assertEqual(up.verify_javascript(root),{'@tauri-apps/api':'2.12.1','@tauri-apps/cli':'2.12.4'})
+            self.assertEqual(json.loads(path.read_text())['dependencies'],{'unrelated':'1.0.0'})
+
+    def test_missing_required_cli_fails_prepare_and_verify(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root)
+            path=root/'package.json'; pkg=json.loads(path.read_text())
+            del pkg['dependencies']['@tauri-apps/cli']; path.write_text(json.dumps(pkg))
+            for fn in (up.prepare_javascript,up.verify_javascript):
+                with self.assertRaisesRegex(RuntimeError,'Missing required upstream @tauri-apps/cli'):
+                    fn(root)
+
+    def test_declared_but_missing_api_is_not_silently_skipped(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root)
+            shutil.rmtree(root/'node_modules/@tauri-apps/api')
+            with self.assertRaisesRegex(RuntimeError,'installation missing'):
+                up.prepare_javascript(root)
+
+    def test_invalid_and_duplicate_declarations_fail(self):
+        for changes in ({'dependencies':{'@tauri-apps/api':None,'@tauri-apps/cli':'2.12.4'}},
+                        {'devDependencies':{'@tauri-apps/cli':'2.12.4'}},
+                        {'optionalDependencies':{'@tauri-apps/api':'2.12.4'}}):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as td:
+                root=Path(td); fixture(root)
+                path=root/'package.json'; pkg=json.loads(path.read_text()); pkg.update(changes); path.write_text(json.dumps(pkg))
+                with self.assertRaisesRegex(RuntimeError,'Invalid|Ambiguous'):
+                    up.prepare_javascript(root)
+
+    def test_visible_undeclared_api_is_checked_without_injection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root,api='2.12.1')
+            path=root/'package.json'; pkg=json.loads(path.read_text())
+            del pkg['dependencies']['@tauri-apps/api']; path.write_text(json.dumps(pkg))
+            up.prepare_javascript(root)
+            self.assertEqual(up.verify_javascript(root)['@tauri-apps/api'],'2.12.1')
+            self.assertNotIn('@tauri-apps/api',json.loads(path.read_text())['dependencies'])
+            (root/'node_modules/@tauri-apps/api/package.json').write_text(json.dumps({'version':'2.10.1'}))
+            with self.assertRaisesRegex(RuntimeError,'Undeclared visible'):
+                up.verify_javascript(root)
+
+    def test_different_js_major_is_rejected_not_downgraded(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); fixture(root,api='3.0.0')
+            with mock.patch.object(up,'latest_matching',side_effect=AssertionError('must not downgrade major')):
+                with self.assertRaisesRegex(RuntimeError,'Unsupported major'):
+                    up.prepare_javascript(root)
+
     def test_select_only_stable_matching_npm_minor_and_newest_patch(self):
         data=['2.12.3','2.12.0-beta.1','3.0.0','2.13.1','2.12.5','2.12.4']
         with mock.patch.object(up,'cmd_checked',return_value=json.dumps(data).encode()) as run:
@@ -161,12 +240,12 @@ class DynamicAlignmentTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'UTF-8 JSON'):
                     up.metadata(root)
 
-    def test_r10_workflow_is_still_zip_only_and_release_publisher_pinned(self):
+    def test_r11_workflow_is_still_zip_only_and_release_publisher_pinned(self):
         w=(ROOT/'.github/workflows/build-native.yml').read_text()
         p=(ROOT/'scripts/build-website.ps1').read_text()
         self.assertIn('portable-release-publisher@v1.1.1',w)
         self.assertNotIn('actions/upload-artifact',w)
-        self.assertIn('r10',w)
+        self.assertIn('r11',w)
         self.assertIn('--prepare-rust',p)
         self.assertLess(p.index('--prepare-rust'),p.index('node dist/cli.js @cliArgs'))
         self.assertLess(p.index('--verify-js'),p.index('node dist/cli.js @cliArgs'))

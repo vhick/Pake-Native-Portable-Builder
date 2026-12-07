@@ -22,7 +22,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Automatic Rust Tauri/Wry/Windows COM alignment failed; no app published' }
     & python (Join-Path $root 'scripts/upgrade-tauri.py') $upstream --verify-rust
     if ($LASTEXITCODE -ne 0) { throw 'Resolved Rust dependencies are not portable-compatible' }
-    # Preserve upstream JS Tauri API/CLI if already in Rust major.minor;
+    # Detect declared upstream JS Tauri CLI/API; do not re-add removed API.
+    # Preserve installed versions if already in Rust major.minor;
     # otherwise select a stable matching npm patch release, pin it exactly,
     # and rebuild the pnpm lockfile in this *temporary checkout only*.
     & python (Join-Path $root 'scripts/upgrade-tauri.py') $upstream --prepare-js

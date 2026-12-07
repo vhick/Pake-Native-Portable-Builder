@@ -122,13 +122,13 @@ class BuilderTests(unittest.TestCase):
         self.assertIn('cargo', code)
         self.assertIn('AppDirectoriesOverride::Root', patchmod.CONTEXT_PATCH)
 
-    def test_r10_stage_and_publish_consistently_use_builder_revision(self):
+    def test_r11_stage_and_publish_consistently_use_builder_revision(self):
         stage=(ROOT/'scripts/stage-package.ps1').read_text(encoding='utf-8')
         workflow=(ROOT/'.github/workflows/build-native.yml').read_text(encoding='utf-8')
         self.assertIn('DisplayVersion=$($plan.version) Portable $($plan.builderRevision)', stage)
         self.assertIn('builder = [string]$plan.builderRevision', stage)
-        self.assertEqual(workflow.count('${{ steps.upstream.outputs.version }} r10)'), 2)
-        self.assertEqual(planmod.BUILDER_REVISION, 'r10')
+        self.assertEqual(workflow.count('${{ steps.upstream.outputs.version }} r11)'), 2)
+        self.assertEqual(planmod.BUILDER_REVISION, 'r11')
         self.assertIn('RESOLVED-DEPENDENCIES.json',stage)
 
     def test_auto_detect_com_versions_in_cargo_metadata(self):

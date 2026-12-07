@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-BUILDER_REVISION = "r10"
+BUILDER_REVISION = "r11"
 
 
 def safe_public_url(value: str, field: str) -> str:

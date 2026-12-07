@@ -239,51 +239,122 @@ def latest_matching(package, major, minor):
     return max(matches, key=version)
 
 
-def prepare_javascript(root):
-    """Keep installed compatible upstream packages; replace only mismatches."""
+def javascript_manifest(root):
+    data = json.loads((root / 'package.json').read_text(encoding='utf-8'))
+    if data.get('name') != 'pake-cli':
+        raise RuntimeError('Unexpected upstream Node package')
+    return data
+
+
+def javascript_dependencies(data):
+    """Find direct supported declarations, preserving their manifest section.
+
+    The CLI is required by our build. The frontend API is optional: Pake
+    V3.22.0 no longer declares it. Do not add a dependency upstream removed.
+    Unfamiliar declaration shapes fail explicitly instead of guessing.
+    """
+    sections = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
+    for section in sections:
+        if not isinstance(data.get(section, {}), dict):
+            raise RuntimeError(f'Invalid upstream {section} section')
+    found = {}
+    for name in ('@tauri-apps/api', '@tauri-apps/cli'):
+        locations = [section for section in sections if name in data.get(section, {})]
+        if not locations:
+            if name.endswith('/cli'):
+                raise RuntimeError(f'Missing required upstream {name} dependency')
+            continue
+        if len(locations) != 1 or locations[0] not in ('dependencies', 'devDependencies'):
+            raise RuntimeError(f'Ambiguous or unsupported upstream {name} declaration: {locations}')
+        section = locations[0]
+        requirement = data[section][name]
+        if not isinstance(requirement, str) or not requirement.strip():
+            raise RuntimeError(f'Invalid upstream {name} dependency in {section}')
+        found[name] = section
+    return found
+
+
+def javascript_rust_version(root):
     rust = lock_tauri_version(root)
     rv = version(rust)
     if rv[0] != 2 or rv < MIN_PORTABLE:
         raise RuntimeError(f'Cannot align JavaScript to unsupported Rust Tauri {rust}')
+    return rust, rv
+
+
+def check_undeclared_api(root, found, rv):
+    # A fresh frozen pnpm install should not expose a removed direct package.
+    # If a transitive/hoisted copy is visible, check it without adding it to
+    # package.json. Never silently ignore an incompatible visible API.
+    name = '@tauri-apps/api'
+    if name not in found and (root / 'node_modules/@tauri-apps/api/package.json').is_file():
+        actual = installed(root, 'api')
+        if version(actual)[:2] != rv[:2]:
+            raise RuntimeError(f'Undeclared visible {name} {actual} conflicts with Rust Tauri {rv}; review upstream dependency graph')
+        return actual
+    return None
+
+
+def prepare_javascript(root):
+    """Align only declared CLI/API packages; never inject a removed API."""
+    rust, rv = javascript_rust_version(root)
     path = root / 'package.json'
-    original = json.loads(path.read_text(encoding='utf-8'))
-    if original.get('name') != 'pake-cli':
-        raise RuntimeError('Unexpected upstream Node package')
-    deps = original.get('dependencies', {})
-    for name in ('@tauri-apps/api', '@tauri-apps/cli'):
-        if not isinstance(deps.get(name), str):
-            raise RuntimeError(f'Missing/invalid upstream {name} dependency')
+    original = javascript_manifest(root)
+    found = javascript_dependencies(original)
+    visible = check_undeclared_api(root, found, rv)
+    if '@tauri-apps/api' not in found:
+        print('SKIP @tauri-apps/api: not declared upstream; no dependency added' +
+              (f' (compatible visible version {visible})' if visible else ''))
+    changed = False
+    for name, section in found.items():
         old = installed(root, name.split('/')[-1])
-        if version(old)[:2] == rv[:2]:
+        old_version = version(old)
+        if old_version[0] != rv[0]:
+            raise RuntimeError(f'Unsupported major version for {name}: {old}; Rust Tauri {rust}')
+        if old_version[:2] == rv[:2]:
             selected = old
         else:
             selected = latest_matching(name, *rv[:2])
-        deps[name] = selected   # exact, no ^ or ~, for consistent pnpm.lock
-        print(f'AUTO-ALIGNED {name}: {old} -> {selected} (Rust Tauri {rust})')
-    path.write_text(json.dumps(original, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        if original[section][name] != selected:
+            original[section][name] = selected
+            changed = True
+        print(f'AUTO-ALIGNED {name}: {old} -> {selected} (Rust Tauri {rust}; {section})')
+    if changed:
+        path.write_text(json.dumps(original, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
 
 
 def verify_javascript(root):
-    rv = version(lock_tauri_version(root))
-    data = json.loads((root / 'package.json').read_text(encoding='utf-8'))
-    deps = data['dependencies']
-    for name in ('@tauri-apps/api', '@tauri-apps/cli'):
-        declared = deps[name]
+    _, rv = javascript_rust_version(root)
+    data = javascript_manifest(root)
+    found = javascript_dependencies(data)
+    visible = check_undeclared_api(root, found, rv)
+    versions = {}
+    for name, section in found.items():
+        declared = data[section][name]
         actual = installed(root, name.split('/')[-1])
         if not SEMVER.fullmatch(declared) or declared != actual or version(actual)[:2] != rv[:2]:
             raise RuntimeError(f'JavaScript {name} declared {declared}, installed {actual}, Rust Tauri {rv}')
+        versions[name] = actual
+    if visible is not None:
+        versions['@tauri-apps/api'] = visible
     print(f'PASS: actual installed JavaScript Tauri packages match Rust {rv[0]}.{rv[1]} and exact pnpm declarations')
+    return versions
 
 
 def export_versions(root, destination):
     resolved = verify_rust(root)
-    verify_javascript(root)
+    versions = verify_javascript(root)
+    found = javascript_dependencies(javascript_manifest(root))
     data = {'source': 'resolved Cargo.lock and installed pnpm packages',
             'rust': resolved,
-            'javascript': {name: installed(root, name.split('/')[-1])
-                           for name in ('@tauri-apps/api', '@tauri-apps/cli')},
+            'javascript': versions,
+            'javascript_declarations': found,
+            'optional_api_status': ('declared' if '@tauri-apps/api' in found else
+                                    'not-declared-visible-compatible' if '@tauri-apps/api' in versions else
+                                    'not-declared-not-installed'),
             'policy': 'retain upstream portable-capable Tauri 2.x; minimum 2.12; '
-                      'match Rust minor and Wry direct Windows COM versions'}
+                      'align declared JavaScript packages and Wry direct Windows COM versions; '
+                      'never inject a removed frontend API'}
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
     print(f'Verified resolved dependency provenance: {destination}')

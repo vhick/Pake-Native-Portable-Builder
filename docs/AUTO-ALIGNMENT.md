@@ -1,4 +1,14 @@
-# Automatic Tauri and Windows COM dependency alignment — Pake r10
+# Automatic Tauri and Windows COM dependency alignment — Pake r11
+
+## Why r10 broke with Pake V3.22.0
+
+Upstream removed the direct @tauri-apps/api dependency. r10 required that
+package unconditionally in prepare, verify and export. r11 makes it optional
+when absent from upstream, discovers declarations in dependencies or
+devDependencies, preserves their location, and records actual installed
+versions plus optional_api_status. Required CLI absence, missing installed
+packages that are declared, duplicate/unsupported declarations and major
+changes still fail. An undeclared but visible API is checked without injection.
 
 ## Why r9 broke
 
@@ -16,7 +26,7 @@ that literal comparison was too restrictive.
   target, follow the actual Tauri -> Wry -> WebView2 COM -> Windows Core
   resolution chain, and set the app's direct WebView2 and Windows COM deps
   to that family. Preserve unrelated `windows-sys` and existing features.
-- **Tauri JS** — keep the installed upstream CLI/API exact version if its
+- **Tauri JS** — keep the installed upstream CLI (required) and API (when declared) exact version if its
   major and minor match Rust. Otherwise query the official npm registry and
   choose the highest stable patch within *the same* major.minor. Pin exact
   versions in the temporary checkout, and regenerate the pnpm lockfile.
@@ -31,12 +41,11 @@ that literal comparison was too restrictive.
 Do not automatically follow a Tauri 3.x release. Do not assume that the
 highest available major/minor will work with the old source. Do not silently
 continue if Cargo's Wry graph is ambiguous, a package has prerelease status,
-the upstream source changes its storage code, or an expected dependency is
-removed/renamed. Revisions to the source patch may still be necessary.
+the upstream source changes its storage code, or a required dependency is removed/renamed. A removed optional frontend API is allowed. Revisions to the source patch may still be necessary.
 
 The upgrade is applied to `work/upstream` only, never the developer's GitHub
 repository, user installation, or existing `Data`. Release tags are namespaced
-with r10 so that prior working r9 releases remain intact. No MSI is published.
+with r11 so that prior working r9/r10 releases remain intact. No MSI is published.
 
 ## Validation evidence
 
